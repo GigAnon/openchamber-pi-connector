@@ -237,3 +237,16 @@ test("a session another process writes (the pi TUI) is followed live, busy until
   await waitFor("not idle after the turn ended", () => events.some((e) => e.type === "session.idle" && e.properties.sessionID === id));
   assert.ok(manager.messages(id).some((m) => m.parts.some((p) => p.type === "text" && p.text === "BUILT")));
 });
+
+test("a session the pi TUI starts in a listed project is announced as it appears, busy", async (t) => {
+  const { manager, events } = setup(t);
+  manager.list(CWD);
+  const NEW = "01a2ffff-0000-7000-8000-000000000006";
+  writeFileSync(join(piSessionDir(CWD), `2026-11-29T09-00-00-000Z_${NEW}.jsonl`), header(NEW) + user("u1", null, "fresh task"));
+  const deadline = Date.now() + 3000;
+  const created = () => events.find((e) => e.type === "session.created" && (e.properties.info as { id: string }).id === ocIdFor(NEW));
+  while (!created() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  assert.equal((created()?.properties.info as { parentID?: string; title: string } | undefined)?.title, "fresh task");
+  assert.equal((created()?.properties.info as { parentID?: string }).parentID, undefined);
+  assert.ok(events.some((e) => e.type === "session.status" && e.properties.sessionID === ocIdFor(NEW) && (e.properties.status as { type: string }).type === "busy"));
+});

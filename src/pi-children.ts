@@ -35,6 +35,8 @@ export interface PiChildSession {
 const DEBOUNCE_MS = 150;
 /** A session file another process writes is busy until it ends a turn, or this long after its last write. */
 const QUIET_MS = 30_000;
+/** ... or this long when its last step waits on a tool (a long subagent call writes only its own file). */
+const QUIET_TOOL_MS = 15 * 60_000;
 
 function pathOf(s: PiChildSession): string | undefined {
   return s.piPath ?? s.restored?.piPath;
@@ -201,9 +203,11 @@ export class PiChildren {
       return;
     }
     const sc = scanSessionFile(path);
-    if (sc?.subagent === undefined || this.host.sessions.has(ocIdFor(sc.piSessionId))) return;
-    if (this.parentOf(sc) === undefined) return;
-    this.adoptNew(sc);
+    if (sc === undefined || this.host.sessions.has(ocIdFor(sc.piSessionId))) return;
+    if (sc.subagent !== undefined && this.parentOf(sc) === undefined) return;
+    // a new session file another process writes (a subagent, or a session the pi TUI started): announced as it
+    // appears, busy while that process writes it
+    this.writtenElsewhere(this.adoptNew(sc));
   }
 
   /**
@@ -217,7 +221,12 @@ export class PiChildren {
     this.external.set(id, setTimeout(() => this.settleExternal(s), QUIET_MS));
     if (!wasActive && !this.cardRunning(id)) this.setStatus(s, true);
     if (s.messages !== undefined) this.refresh(s);
-    if (turnEnded(s.messages)) this.settleExternal(s);
+    if (turnEnded(s.messages)) {
+      this.settleExternal(s);
+    } else if (waitsOnTool(s.messages)) {
+      clearTimeout(this.external.get(id));
+      this.external.set(id, setTimeout(() => this.settleExternal(s), QUIET_TOOL_MS));
+    }
   }
 
   private settleExternal(s: PiChildSession): void {
@@ -277,4 +286,11 @@ function turnEnded(messages: OCMessageWithParts[] | undefined): boolean {
   const finish = (last.info as { finish?: string }).finish;
   if (finish === undefined || finish === "toolUse") return false;
   return !last.parts.some((part) => part.type === "tool" && (part.state.status === "running" || part.state.status === "pending"));
+}
+
+/** The last message is a step whose tool calls have no result yet. */
+function waitsOnTool(messages: OCMessageWithParts[] | undefined): boolean {
+  const last = messages?.at(-1);
+  return last?.info.role === "assistant"
+    && last.parts.some((part) => part.type === "tool" && (part.state.status === "running" || part.state.status === "pending"));
 }

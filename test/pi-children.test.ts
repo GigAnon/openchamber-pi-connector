@@ -180,3 +180,16 @@ test("the v2 session.created event carries the parent (OpenChamber 2.7 nests the
   } } });
   assert.equal((frames[0] as unknown as { data: { parentID?: string } }).data.parentID, "ses_parent");
 });
+
+test("a followed subagent's prompt is published as a prompt (OpenChamber 2.7 shows the user turn from it)", async (t) => {
+  const { manager, events, childPath } = setup(t);
+  const { live } = liveParent(manager, join(piSessionDir(CWD), `2026-11-29T08-00-00-000Z_${PARENT}.jsonl`));
+  manager["onPiEvent"](live, { type: "tool_execution_update", toolCallId: "call_1",
+    partialResult: { content: [], details: { status: "running", childSessionId: CHILD, childSessionFile: childPath } } });
+  const prompt = events.find((e) => e.type === "message.part.updated" && (e.properties.part as { sessionID: string; text?: string }).sessionID === ocIdFor(CHILD)
+    && (e.properties.part as { text?: string }).text === "go");
+  assert.equal((prompt?.properties.part as { synthetic?: boolean } | undefined)?.synthetic, true);
+  const { V2EventTranslator } = await import("../src/v2.js");
+  const frames = new V2EventTranslator().translate(CWD, prompt as never);
+  assert.equal(frames[0]?.type, "session.prompted");
+});

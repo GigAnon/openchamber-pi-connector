@@ -206,7 +206,12 @@ export class PiChildren {
     for (const message of messages) {
       if (before.get(message.info.id) === JSON.stringify(message)) continue;
       this.host.emit(child.info.directory, { type: "message.updated", properties: { info: message.info } });
-      for (const part of message.parts) this.host.emit(child.info.directory, { type: "message.part.updated", properties: { part } });
+      for (const part of message.parts) {
+        // OpenChamber 2.7 shows a user turn from a prompt event, never from the message itself: a synthetic text
+        // part is published as one (session.prompted), as for a shell command's turn
+        const published = message.info.role === "user" && part.type === "text" ? { ...part, synthetic: true } : part;
+        this.host.emit(child.info.directory, { type: "message.part.updated", properties: { part: published } });
+      }
     }
   }
 

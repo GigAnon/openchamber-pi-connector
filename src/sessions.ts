@@ -12,10 +12,11 @@ import { setThinkingLevel, type ModelSelection, type ThinkingState } from "./thi
 import { SessionLifecycle, type LifecycleOptions } from "./lifecycle.js";
 import { ApprovalBridge, extensionUiRequestFrom, type PendingPermission, type PendingQuestion } from "./approvals.js";
 import { getAgentName } from "./agent-name.js";
-import { applyProviderToolResults, finishProviderToolParts, mapTool, providerToolParts, resultMetadata, resultText } from "./tool-map.js";
+import { applyProviderToolResults, finishProviderToolParts, mapTool, piChildRef, providerToolParts, resultMetadata, resultText } from "./tool-map.js";
 import { TodoBridge, type Todo, type TodoUpdated } from "./todo-bridge.js";
 import { bindMessageEntries, durableShellTree, forkConversation, getEntries, navigate, readSessionTree, recordTurn, revertConversation, revertNotice, SessionTreeError, unrevertConversation, type Entries, type TreeEntry, type SessionTreeState } from "./session-tree.js";
 import { SubagentBridge, taskParts, updateTaskParts, taskCompletions } from "./subagents.js";
+import { PiChildren } from "./pi-children.js";
 import { sessionDiff, touchedFiles } from "./session-diff.js";
 import { announceSessionNotice, shellTitle, shellUserMessage } from "./session-commands.js";
 import { debugLog } from "./misc-routes.js";
@@ -120,6 +121,8 @@ export class SessionManager {
   private readonly store: SessionStore;
   readonly lifecycle: SessionLifecycle;
   readonly subagents: SubagentBridge;
+  /** pi subagent extensions' child sessions (Agent / subagent tools), see pi-children.ts. */
+  readonly piChildren: PiChildren;
   /** directory → last scan freshness (pi dir mtime + wall clock). */
   private scanCache = new Map<string, { mtimeMs: number; at: number }>();
   /** freshness of the all-directories scan (see listAll). */
@@ -135,6 +138,12 @@ export class SessionManager {
     this.lifecycle = new SessionLifecycle(() => this.sessions.values(), lifecycleOptions);
     this.subagents = new SubagentBridge(this.store, this.sessions, this.emit,
       (session, raw) => parsePiSessionText(session, getAgentName(), raw));
+    this.piChildren = new PiChildren({
+      sessions: this.sessions,
+      adopt: (sc) => this.adopt(sc),
+      refreshMessages: (child) => this.refreshMessageCache(child as ManagedSession),
+      emit: (directory, event) => this.emit(directory, event),
+    });
   }
 
   async create(directory: string, title?: string, parentID?: string, requestedId?: string): Promise<OCSession> {
@@ -709,6 +718,8 @@ export class SessionManager {
 
   private async promptLive(s: ManagedSession, text: string, model?: ModelSelection, noReply = false, messageID?: string): Promise<void> {
     const sessionId = s.info.id;
+    // its subagent extension is still writing this session: a second pi on the same file would corrupt it
+    if (this.piChildren.isRunning(sessionId)) throw new Error("this subagent is still running; prompt it once it has finished");
     if (s.pi === undefined) await this.revive(s);
     const pi = s.pi;
     if (pi === undefined) throw new Error(`session cannot be resumed: ${sessionId}`);
@@ -836,6 +847,7 @@ export class SessionManager {
       // state is released regardless; the hosts themselves are left alone.
       this.disposed = true;
       this.subagents.dispose();
+      this.piChildren.dispose();
       await Promise.all(this.diffEmissions.values());
       this.sessions.clear();
     }
@@ -893,6 +905,7 @@ export class SessionManager {
       const admissions = s.tree.localShellTurns?.length;
       s.messages = parsePiSessionFile(s, getAgentName());
       this.subagents.discover(s, s.messages);
+      this.piChildren.linkHistory(s, s.messages);
       if (admissions) this.persistMeta(s);
     }
     return s.messages;
@@ -963,8 +976,10 @@ export class SessionManager {
   private adopt(sc: ScannedSession): ManagedSession {
     const ocId = ocIdFor(sc.piSessionId);
     const reg = this.store.get(ocId);
+    const parentID = this.piChildren.parentOf(sc);
     const info: OCSession = {
       id: ocId,
+      ...(parentID !== undefined ? { parentID } : {}),
       projectID: sc.directory,
       directory: sc.directory,
       title: reg?.title ?? sc.title,
@@ -1125,6 +1140,7 @@ export class SessionManager {
           s.approvals?.noteToolStart(ev.toolCallId, ev.toolName, ev.args);
         }
         if (ev.toolName === "task") break; // Expanded when the argument stream closes.
+        if (ev.toolName === "Agent" || ev.toolName === "subagent") this.piChildren.callStarted(s);
         const callID = typeof ev.toolCallId === "string" ? ev.toolCallId : undefined;
         const part = callID !== undefined ? s.toolByCallId.get(callID) : undefined;
         if (part === undefined) break;
@@ -1145,6 +1161,10 @@ export class SessionManager {
           ev.partialResult !== null && typeof ev.partialResult === "object" ? ev.partialResult : {}, false)) break;
         const part = typeof ev.toolCallId === "string" ? s.toolByCallId.get(ev.toolCallId) : undefined;
         if (part === undefined || part.state.status !== "running") break;
+        if (part.tool === "task") {
+          const partial = ev.partialResult !== null && typeof ev.partialResult === "object" ? ev.partialResult as { details?: unknown } : {};
+          this.piChildren.link(s, part, partial.details, false);
+        }
         this.emitPart(s, part);
         break;
       }
@@ -1450,6 +1470,7 @@ export class SessionManager {
         };
       }
       if (touchedFiles([part]).length > 0) this.dirtyDiffs.add(s.info.id);
+      if (part.tool === "task") this.piChildren.link(s, part, tr.details, true);
       this.emitPart(s, part);
       const owner = s.messages?.find((m) => m.info.id === part.messageID);
       if (owner) this.emit(s.info.directory, { type: "message.updated", properties: { info: owner.info } });
@@ -1462,10 +1483,13 @@ export class SessionManager {
     for (const part of s.toolByCallId.values()) {
       if (part.state.status === "completed" || part.state.status === "error") continue;
       const startedAt = part.state.status !== "pending" ? part.state.time.start : Date.now();
+      if (part.tool === "task") this.piChildren.link(s, part, undefined, true);
+      const metadata = part.state.status !== "pending" ? part.state.metadata : undefined;
       part.state = {
         status: "error",
         input: part.state.input ?? {},
         error: "run ended without a tool result",
+        ...(metadata !== undefined ? { metadata } : {}),
         time: { start: startedAt, end: Date.now() },
       };
       this.emitPart(s, part);
@@ -1801,6 +1825,11 @@ function parsePiSessionText(s: ManagedSession, agentName: string, raw: string): 
       if (part === undefined) continue; // result without a visible call (abandoned branch)
       if (part.tool === "task" && matching !== undefined) {
         updateTaskParts(matching, m, true, created);
+        // a pi subagent extension's call: which session it ran in, linked by PiChildren.linkHistory
+        const ref = piChildRef(m.details);
+        if (ref !== undefined) {
+          for (const card of matching) if (card.state.status !== "pending") card.state.metadata = { ...card.state.metadata, piChild: ref };
+        }
         continue;
       }
       const text = resultText(m.content) ?? "";

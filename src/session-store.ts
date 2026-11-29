@@ -57,6 +57,12 @@ export interface ScannedSession {
   title: string;
   created: number;
   updated: number;
+  /**
+   * A pi subagent's session (@tintinweb/pi-subagents, pi-subagents-hub): the parent's file from the header's
+   * `parentSession`, and the agent-id prefix from the `<name>#<8 hex>` session name these extensions give it.
+   * Only set when the file looks like one: `/fork` also writes `parentSession`, and a fork is not a child.
+   */
+  subagent?: { parentPiPath: string; tag: string | undefined };
 }
 
 /** Adapter-owned metadata that pi's files do not carry. */
@@ -109,6 +115,31 @@ interface SessionHeader {
   id?: unknown;
   timestamp?: unknown;
   cwd?: unknown;
+  parentSession?: unknown;
+}
+
+const SUBAGENT_NAME = /#([0-9a-f]{8})$/;
+
+/**
+ * The subagent marker, if any: a header `parentSession` plus a session name ending in `#<8 hex>` or an
+ * `active_agent` entry (openjail's pi-subagents-hub patch writes one) among the first entries.
+ */
+function subagentOf(head: string, header: SessionHeader): ScannedSession["subagent"] {
+  if (typeof header.parentSession !== "string" || header.parentSession === "") return undefined;
+  let tag: string | undefined;
+  let marked = false;
+  for (const line of head.split("\n").slice(1, 40)) {
+    if (line.length === 0) continue;
+    let entry: { type?: string; name?: unknown; customType?: unknown };
+    try { entry = JSON.parse(line) as typeof entry; } catch { continue; }
+    if (entry.type === "session_info" && typeof entry.name === "string") {
+      const match = SUBAGENT_NAME.exec(entry.name);
+      if (match) { tag = match[1]; marked = true; }
+    }
+    if (entry.type === "custom" && entry.customType === "active_agent") marked = true;
+    if (entry.type === "message") break;
+  }
+  return marked ? { parentPiPath: header.parentSession, tag } : undefined;
 }
 
 /** First user text within the head of the file — used as the sidebar title. */
@@ -116,17 +147,19 @@ function titleFromHead(head: string, piSessionId: string): string {
   const lines = head.split("\n").slice(0, TITLE_MAX_LINES);
   for (const line of lines) {
     if (line.length === 0) continue;
-    let entry: { type?: string; message?: { role?: string; content?: Array<{ type?: string; text?: string }> } };
+    let entry: { type?: string; message?: { role?: string; content?: string | Array<{ type?: string; text?: string }> } };
     try {
       entry = JSON.parse(line) as typeof entry;
     } catch {
       continue; // partial trailing line or corrupt entry — keep scanning
     }
     if (entry.type !== "message" || entry.message?.role !== "user") continue;
-    const text = (entry.message.content ?? [])
+    // pi's user content is a string or a block list (pi-subagents-hub writes its subagents' prompt as a string)
+    const content = entry.message.content;
+    const text = (typeof content === "string" ? content : Array.isArray(content) ? content
       .filter((b) => b?.type === "text" && typeof b.text === "string")
       .map((b) => b.text as string)
-      .join("\n")
+      .join("\n") : "")
       .trim();
     if (text !== "") return text.slice(0, 60);
   }
@@ -155,6 +188,7 @@ function buildScanned(piPath: string, directory: string, head: string, header: S
   } catch {
     /* fall back to created */
   }
+  const subagent = subagentOf(head, header);
   return {
     piSessionId,
     piPath,
@@ -162,7 +196,23 @@ function buildScanned(piPath: string, directory: string, head: string, header: S
     title: titleFromHead(head, piSessionId),
     created: Number.isNaN(created) ? Math.floor(updated) : created,
     updated: Math.floor(updated),
+    ...(subagent !== undefined ? { subagent } : {}),
   };
+}
+
+/** One session file, its cwd from the header (undefined when it is not a pi session file). */
+export function scanSessionFile(piPath: string): ScannedSession | undefined {
+  try { return scanOneAnyDirectory(piPath); } catch { return undefined; }
+}
+
+/** The pi session id a session file's header names. */
+export function piSessionIdOfFile(piPath: string): string | undefined {
+  try {
+    const header = parseSessionHeader(readHead(piPath, 4096));
+    return typeof header?.id === "string" ? header.id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function scanOne(piPath: string, directory: string): ScannedSession | undefined {

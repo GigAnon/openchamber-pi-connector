@@ -75,8 +75,31 @@ export const toolMappers: Record<string, ToolMapper> = {
 };
 // pi subagent extensions: @tintinweb/pi-subagents' `Agent` (Claude Code style) and @gotgenes/pi-subagents' `subagent`
 // take the same description / prompt / subagent_type arguments: OpenChamber's task card
-toolMappers.Agent = (args, result) => toolMappers.task!(args, result);
-toolMappers.subagent = (args, result) => toolMappers.task!(args, result);
+toolMappers.Agent = (args, result) => withPiChild(toolMappers.task!(args, result), result);
+toolMappers.subagent = (args, result) => withPiChild(toolMappers.task!(args, result), result);
+
+/**
+ * Which pi session a subagent call runs in, from its tool details: `childSessionId` / `childSessionFile` (openjail's
+ * patches to @tintinweb/pi-subagents and pi-subagents-hub add them, also while the agent runs), else the `agentId`
+ * these extensions return, whose first 8 characters end the child session's name (`<agent>#<8 hex>`).
+ */
+export interface PiChildRef { sessionId?: string; sessionFile?: string; agentId?: string }
+
+export function piChildRef(details: unknown): PiChildRef | undefined {
+  if (!record(details)) return undefined;
+  const ref: PiChildRef = {
+    ...(typeof details.childSessionId === "string" && details.childSessionId !== "" ? { sessionId: details.childSessionId } : {}),
+    ...(typeof details.childSessionFile === "string" && details.childSessionFile !== "" ? { sessionFile: details.childSessionFile } : {}),
+    ...(typeof details.agentId === "string" && details.agentId !== "" ? { agentId: details.agentId } : {}),
+  };
+  return Object.keys(ref).length > 0 ? ref : undefined;
+}
+
+function withPiChild(mapped: MappedTool, result: ToolResult | undefined): MappedTool {
+  const ref = piChildRef(result?.details);
+  if (ref === undefined) return mapped;
+  return { ...mapped, metadata: { ...mapped.metadata, piChild: ref } };
+}
 
 /** Text blocks only; images and structured details are not tool output text. */
 export function resultText(content: unknown): string {

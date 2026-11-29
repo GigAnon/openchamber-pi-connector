@@ -288,6 +288,8 @@ export class AdapterServer {
       const dir = url.searchParams.get("directory") ?? undefined;
       let sessions = this.sessions.list(dir);
       sessions = applyArchivedFilter(sessions, url.searchParams.get("archived"));
+      const parentParam = url.searchParams.get("parentID");
+      if (parentParam) sessions = sessions.filter((s) => s.parentID === parentParam);
       this.json(res, 200, sessions);
       return;
     }
@@ -314,6 +316,9 @@ export class AdapterServer {
           return;
         case "GET ":
           this.json(res, 200, managed.info);
+          return;
+        case "GET /children":
+          this.json(res, 200, this.sessions.list(managed.info.directory).filter((s) => s.parentID === sessionId));
           return;
         case "PATCH ": {
           const body = (await this.body(req)) as { title?: string; time?: { archived?: number } };
@@ -488,6 +493,8 @@ export class AdapterServer {
           ? this.sessions.list(directoryParam)
           : this.sessions.listAll();
       if (rootsOnly) sessions = sessions.filter((s) => s.parentID === undefined);
+      const parentParam = url.searchParams.get("parentID");
+      if (parentParam) sessions = sessions.filter((s) => s.parentID === parentParam);
       // Experimental lists use archived=true to INCLUDE archived sessions.
       // The UI partitions this result itself; filtering to archived-only drops
       // the current live session from the header's global metadata store.
@@ -784,6 +791,9 @@ export class AdapterServer {
       const limit = numberParam(url.searchParams.get("limit"));
       let infos = dir !== null && dir !== "" ? this.sessions.list(dir) : this.sessions.listAll();
       if (search) infos = infos.filter((s) => s.title.toLowerCase().includes(search.toLowerCase()));
+      // OpenChamber pages a session's children with ?parentID=
+      const parentParam = url.searchParams.get("parentID");
+      if (parentParam) infos = infos.filter((s) => s.parentID === parentParam);
       const sessions = infos.map((info) => this.v2Session(info));
       sessions.sort((a, b) => b.time.updated - a.time.updated);
       const page = limit !== undefined ? sessions.slice(0, limit) : sessions;

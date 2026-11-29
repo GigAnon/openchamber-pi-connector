@@ -1,0 +1,154 @@
+/// <reference types="node" />
+// pi subagent sessions (@tintinweb/pi-subagents, pi-subagents-hub) as OpenCode child sessions: nested by parentID,
+// linked from the parent's task card, announced and followed while they run.
+import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { SessionManager, type ManagedSession } from "../src/sessions.js";
+import { ocIdFor, piSessionDir, SessionStore } from "../src/session-store.js";
+import type { OCToolPart } from "../src/types.js";
+
+const CWD = "/w";
+const PARENT = "01a2aaaa-0000-7000-8000-000000000001";
+const CHILD = "01a2bbbb-0000-7000-8000-000000000002";
+const FORK = "01a2cccc-0000-7000-8000-000000000003";
+const AGENT_ID = "b99f656f-c26f-4e2";
+
+type Ev = { type: string; properties: Record<string, unknown> };
+
+const line = (value: unknown) => `${JSON.stringify(value)}\n`;
+const header = (id: string, parentSession?: string) =>
+  line({ type: "session", version: 3, id, timestamp: "2026-11-29T08:00:00.000Z", cwd: CWD, ...(parentSession ? { parentSession } : {}) });
+const user = (id: string, parentId: string | null, text: string) =>
+  line({ type: "message", id, parentId, timestamp: "2026-11-29T08:00:01.000Z", message: { role: "user", content: text, timestamp: 1 } });
+const assistant = (id: string, parentId: string, text: string) =>
+  line({ type: "message", id, parentId, timestamp: "2026-11-29T08:00:02.000Z",
+    message: { role: "assistant", content: [{ type: "text", text }], provider: "fake", model: "fake", stopReason: "stop", timestamp: 2 } });
+
+function setup(t: { after: (fn: () => void) => void }) {
+  const root = mkdtempSync(join(tmpdir(), "ocpi-children-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const dir = piSessionDir(CWD);
+  mkdirSync(dir, { recursive: true });
+  const parentPath = join(dir, `2026-11-29T08-00-00-000Z_${PARENT}.jsonl`);
+  const childPath = join(dir, `2026-11-29T08-00-01-000Z_${CHILD}.jsonl`);
+  const forkPath = join(dir, `2026-11-29T08-00-02-000Z_${FORK}.jsonl`);
+  writeFileSync(parentPath, header(PARENT) + user("u1", null, "do the thing"));
+  // a subagent's file: parentSession + the `<agent>#<8 hex>` name tintinweb and the hub give it
+  writeFileSync(childPath, header(CHILD, parentPath)
+    + line({ type: "session_info", id: "n1", parentId: null, timestamp: "2026-11-29T08:00:01.000Z", name: `looker#${AGENT_ID.slice(0, 8)}` })
+    + user("c1", "n1", "go"));
+  // a /fork: parentSession, but not a subagent
+  writeFileSync(forkPath, header(FORK, parentPath) + user("f1", null, "do the thing"));
+  const events: Ev[] = [];
+  const manager = new SessionManager((_d, event) => { events.push(structuredClone(event) as Ev); }, new SessionStore(join(root, "state")));
+  t.after(() => manager.disposeAll());
+  return { manager, events, parentPath, childPath };
+}
+
+/** A live parent whose assistant message is running an Agent call. */
+function liveParent(manager: SessionManager, parentPath: string): { live: ManagedSession; part: OCToolPart } {
+  const live: ManagedSession = {
+    info: { id: ocIdFor(PARENT), projectID: CWD, directory: CWD, title: "Parent", version: "test", time: { created: 1, updated: 1 } },
+    pi: undefined, messages: [], status: { type: "busy" }, model: undefined, streaming: undefined,
+    toolByCallId: new Map(), tree: { messageEntries: {} }, piSessionId: PARENT, piPath: parentPath,
+    hasPendingInteraction: () => false, hasRunningChildren: () => false,
+  };
+  manager["sessions"].set(live.info.id, live);
+  manager["onPiEvent"](live, { type: "message_start", message: { role: "assistant", content: [], timestamp: 1 } });
+  const args = { subagent_type: "looker", description: "look", prompt: "go" };
+  manager["onPiEvent"](live, { type: "message_update", assistantMessageEvent: { type: "toolcall_start", contentIndex: 0, id: "call_1", toolName: "Agent" } });
+  manager["onPiEvent"](live, { type: "message_update", assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall: { id: "call_1", name: "Agent", arguments: args } } });
+  manager["onPiEvent"](live, { type: "tool_execution_start", toolCallId: "call_1", toolName: "Agent", args });
+  const part = live.toolByCallId.get("call_1");
+  assert.ok(part, "no tool part for the Agent call");
+  return { live, part };
+}
+
+test("a session whose first user message is a plain string is listed, titled by it", (t) => {
+  const { manager } = setup(t);
+  // pi-subagents-hub writes its subagent's prompt as a string; the scan used to throw on it and skip the file
+  assert.equal(manager.list(CWD).find((s) => s.id === ocIdFor(PARENT))?.title, "do the thing");
+});
+
+test("a subagent's session is listed under its parent; a fork of the same session is not", (t) => {
+  const { manager } = setup(t);
+  const sessions = manager.list(CWD);
+  assert.equal(sessions.find((s) => s.id === ocIdFor(CHILD))?.parentID, ocIdFor(PARENT));
+  assert.equal(sessions.find((s) => s.id === ocIdFor(FORK))?.parentID, undefined);
+  assert.equal(sessions.find((s) => s.id === ocIdFor(PARENT))?.parentID, undefined);
+});
+
+test("a running Agent card links its child session, which is busy until the call ends", (t) => {
+  const { manager, events, childPath } = setup(t);
+  const { live, part } = liveParent(manager, join(piSessionDir(CWD), `2026-11-29T08-00-00-000Z_${PARENT}.jsonl`));
+  assert.equal(part.tool, "task");
+  // When: the extension reports progress, with the child's session (openjail's patch).
+  manager["onPiEvent"](live, { type: "tool_execution_update", toolCallId: "call_1",
+    partialResult: { content: [{ type: "text", text: "1 tool uses..." }], details: { status: "running", childSessionId: CHILD, childSessionFile: childPath } } });
+  // Then: the card points at the child, announced with its parent and a task title, and busy.
+  const child = ocIdFor(CHILD);
+  assert.equal(part.state.status === "running" && part.state.metadata?.sessionID, child);
+  const created = events.find((e) => (e.type === "session.created" || e.type === "session.updated") && (e.properties.info as { id: string }).id === child);
+  assert.equal((created?.properties.info as { parentID?: string }).parentID, live.info.id);
+  assert.equal(manager.get(child)?.info.title, "look (@looker subagent)");
+  assert.ok(events.some((e) => e.type === "session.status" && e.properties.sessionID === child && (e.properties.status as { type: string }).type === "busy"));
+  // And: it cannot be prompted while its extension writes it.
+  return assert.rejects(manager.prompt(child, "hi"), /still running/).then(() => {
+    // When: the call ends.
+    manager["onPiEvent"](live, { type: "tool_execution_end", toolCallId: "call_1", isError: false,
+      result: { content: [{ type: "text", text: "done" }], details: { status: "completed", agentId: AGENT_ID, childSessionId: CHILD } } });
+    // Then: the completed card keeps the link and the child is idle.
+    assert.equal(part.state.status === "completed" && part.state.metadata?.sessionID, child);
+    assert.ok(events.some((e) => e.type === "session.idle" && e.properties.sessionID === child));
+  });
+});
+
+test("a card read from history finds its child by the agent id when the details carry no session", (t) => {
+  const { manager, parentPath } = setup(t);
+  appendFileSync(parentPath,
+    line({ type: "message", id: "a1", parentId: "u1", timestamp: "2026-11-29T08:00:02.000Z",
+      message: { role: "assistant", content: [{ type: "toolCall", id: "call_1", name: "Agent", arguments: { subagent_type: "looker", description: "look", prompt: "go" } }],
+        provider: "fake", model: "fake", stopReason: "toolUse", timestamp: 2 } })
+    + line({ type: "message", id: "r1", parentId: "a1", timestamp: "2026-11-29T08:00:03.000Z",
+      message: { role: "toolResult", toolCallId: "call_1", toolName: "Agent", content: [{ type: "text", text: "seen" }],
+        details: { status: "completed", agentId: AGENT_ID }, isError: false, timestamp: 3 } }));
+  manager.list(CWD);
+  const card = manager.messages(ocIdFor(PARENT)).flatMap((m) => m.parts).find((p) => p.type === "tool" && p.tool === "task");
+  assert.ok(card && card.type === "tool" && card.state.status !== "pending");
+  assert.equal(card.state.metadata?.sessionID, ocIdFor(CHILD));
+});
+
+test("a running child's view follows its file", async (t) => {
+  const { manager, events, childPath } = setup(t);
+  const { live } = liveParent(manager, join(piSessionDir(CWD), `2026-11-29T08-00-00-000Z_${PARENT}.jsonl`));
+  manager["onPiEvent"](live, { type: "tool_execution_update", toolCallId: "call_1",
+    partialResult: { content: [], details: { status: "running", childSessionId: CHILD, childSessionFile: childPath } } });
+  const before = events.length;
+  appendFileSync(childPath, assistant("c2", "c1", "LOOKING-NOW"));
+  const deadline = Date.now() + 3000;
+  const seen = () => events.slice(before).some((e) => e.type === "message.part.updated" &&
+    JSON.stringify(e.properties.part).includes("LOOKING-NOW") && (e.properties.part as { sessionID: string }).sessionID === ocIdFor(CHILD));
+  while (!seen() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(seen(), "the child's new message was not published");
+});
+
+test("a new subagent file is announced as soon as it appears, nested under its parent", async (t) => {
+  const { manager, events } = setup(t);
+  const parentPath = join(piSessionDir(CWD), `2026-11-29T08-00-00-000Z_${PARENT}.jsonl`);
+  liveParent(manager, parentPath);
+  const NEW = "01a2dddd-0000-7000-8000-000000000004";
+  writeFileSync(join(piSessionDir(CWD), `2026-11-29T08-00-05-000Z_${NEW}.jsonl`), header(NEW, parentPath)
+    + line({ type: "session_info", id: "n1", parentId: null, timestamp: "2026-11-29T08:00:05.000Z", name: "looker#0123abcd" }));
+  const deadline = Date.now() + 3000;
+  const created = () => events.find((e) => e.type === "session.created" && (e.properties.info as { id: string }).id === ocIdFor(NEW));
+  while (!created() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  assert.equal((created()?.properties.info as { parentID?: string } | undefined)?.parentID, ocIdFor(PARENT));
+});

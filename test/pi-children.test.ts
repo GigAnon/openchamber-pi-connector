@@ -250,3 +250,26 @@ test("a session the pi TUI starts in a listed project is announced as it appears
   assert.equal((created()?.properties.info as { parentID?: string }).parentID, undefined);
   assert.ok(events.some((e) => e.type === "session.status" && e.properties.sessionID === ocIdFor(NEW) && (e.properties.status as { type: string }).type === "busy"));
 });
+
+test("a session reopened elsewhere stays busy while its reply has not started, even with its view closed", async (t) => {
+  const { manager, events, parentPath } = setup(t);
+  manager.list(CWD);
+  const id = ocIdFor(PARENT);
+  const status = () => events.filter((e) => e.type === "session.status" && e.properties.sessionID === id).map((e) => (e.properties.status as { type: string }).type).at(-1);
+  const waitFor = async (what: string, ok: () => boolean) => {
+    const deadline = Date.now() + 3000;
+    while (!ok() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(ok(), what);
+  };
+  // When: the TUI's pi answers, then gets a new prompt (a resumed agent) and is still loading its reply.
+  appendFileSync(parentPath, assistant("a1", "u1", "first answer"));
+  await waitFor("an ended turn did not settle at once", () => status() === "idle");
+  appendFileSync(parentPath, user("u2", "a1", "You are RESUMING"));
+  // Then: busy, and not idle after a pause with nothing written (OpenChamber would report that no reply started).
+  await waitFor("no busy status", () => status() === "busy");
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(status(), "busy");
+  // When: the reply is written.
+  appendFileSync(parentPath, assistant("a2", "u2", "carrying on"));
+  await waitFor("not idle after the reply ended its turn", () => status() === "idle");
+});

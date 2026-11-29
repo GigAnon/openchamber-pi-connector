@@ -205,6 +205,42 @@ export function scanSessionFile(piPath: string): ScannedSession | undefined {
   try { return scanOneAnyDirectory(piPath); } catch { return undefined; }
 }
 
+/** Read at most this many trailing bytes to find a session file's last message. */
+const TAIL_BYTES = 256 * 1024;
+
+/**
+ * Whether a session file's last message ends a turn: an assistant answer with no tool call (a stop, an abort or an
+ * error). False while a turn is open (a user message, a tool call, a tool result) or when no message is found.
+ */
+export function fileTurnEnded(piPath: string): boolean {
+  let tail: string;
+  try {
+    const fd = openSync(piPath, "r");
+    try {
+      const size = statSync(piPath).size;
+      const length = Math.min(size, TAIL_BYTES);
+      const buf = Buffer.alloc(length);
+      const read = readSync(fd, buf, 0, length, size - length);
+      tail = buf.subarray(0, read).toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+  const lines = tail.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let entry: { type?: string; message?: { role?: string; stopReason?: string; content?: unknown } };
+    try { entry = JSON.parse(lines[i] ?? ""); } catch { continue; } // empty, or cut by the tail's start
+    if (entry?.type !== "message") continue;
+    const message = entry.message;
+    if (message?.role !== "assistant") return false;
+    const calls = Array.isArray(message.content) && message.content.some((part: { type?: string }) => part?.type === "toolCall");
+    return message.stopReason !== "toolUse" && !calls;
+  }
+  return false;
+}
+
 /** The pi session id a session file's header names. */
 export function piSessionIdOfFile(piPath: string): string | undefined {
   try {

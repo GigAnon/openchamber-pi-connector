@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { scanAllPiSessions, scanPiSessions, SessionPersistenceError, SessionStore } from "../src/session-store.js";
+import { fileTurnEnded, scanAllPiSessions, scanPiSessions, SessionPersistenceError, SessionStore } from "../src/session-store.js";
 
 test("F2 B3 failed registry writes reject essential metadata instead of acknowledging success", () => {
   const state = "/dev/null/F2-state";
@@ -104,4 +104,27 @@ test("scanPiSessions skips a header whose cwd mismatches its folder", () => {
   } finally {
     rmSync(agentDir, { recursive: true, force: true });
   }
+});
+
+test("fileTurnEnded: only an assistant answer without a tool call ends a turn", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ocpi-store-turn-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "s.jsonl");
+  const entry = (message: Record<string, unknown>) => `${JSON.stringify({ type: "message", id: "m", parentId: null, timestamp: "t", message })}\n`;
+  const head = `${JSON.stringify({ type: "session", version: 3, id: "s", cwd: "/w" })}\n`;
+  const answer = entry({ role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" });
+  const cases: [string, string, boolean][] = [
+    ["no message", head, false],
+    ["an answer", head + answer, true],
+    ["an aborted answer", head + entry({ role: "assistant", content: [], stopReason: "aborted" }), true],
+    ["a user message after an answer", head + answer + entry({ role: "user", content: "go on" }), false],
+    ["a tool call", head + entry({ role: "assistant", content: [{ type: "toolCall", id: "c", name: "bash", arguments: {} }], stopReason: "toolUse" }), false],
+    ["a tool result", head + answer + entry({ role: "toolResult", toolCallId: "c", content: [] }), false],
+    ["an answer, then other entries", head + answer + `${JSON.stringify({ type: "custom", customType: "x" })}\n`, true],
+  ];
+  for (const [what, text, ended] of cases) {
+    writeFileSync(file, text);
+    assert.equal(fileTurnEnded(file), ended, what);
+  }
+  assert.equal(fileTurnEnded(join(root, "missing.jsonl")), false);
 });

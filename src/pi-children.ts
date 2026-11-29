@@ -9,7 +9,7 @@
  */
 import { readdirSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { ocIdFor, piSessionDir, piSessionIdOfFile, scanSessionFile, type ScannedSession } from "./session-store.js";
+import { fileTurnEnded, ocIdFor, piSessionDir, piSessionIdOfFile, scanSessionFile, type ScannedSession } from "./session-store.js";
 import { piChildRef, type PiChildRef } from "./tool-map.js";
 import type { OCEvent, OCMessageWithParts, OCSession, OCSessionStatus, OCToolPart } from "./types.js";
 
@@ -33,10 +33,13 @@ export interface PiChildSession {
 }
 
 const DEBOUNCE_MS = 150;
-/** A session file another process writes is busy until it ends a turn, or this long after its last write. */
-const QUIET_MS = 30_000;
-/** ... or this long when its last step waits on a tool (a long subagent call writes only its own file). */
-const QUIET_TOOL_MS = 15 * 60_000;
+/**
+ * A session file another process writes is busy until its last message ends a turn, or this long after its last
+ * write. pi writes a message only once it is complete, so an open turn can stay silent for many minutes: a reply's
+ * thinking, a long tool or subagent call, a session reopened before its first reply. Only a writer that died leaves
+ * it busy this long.
+ */
+const QUIET_MS = 60 * 60_000;
 
 function pathOf(s: PiChildSession): string | undefined {
   return s.piPath ?? s.restored?.piPath;
@@ -212,7 +215,8 @@ export class PiChildren {
 
   /**
    * Another process wrote this session's file: it is busy until its last message ends a turn, or the file stays
-   * quiet for QUIET_MS; its view, when loaded, follows the file.
+   * quiet for QUIET_MS; its view, when loaded, follows the file. Idle with a user message last, OpenChamber 2.7
+   * reports "OpenCode did not start a reply to this message" and keeps that until a reload.
    */
   private writtenElsewhere(s: PiChildSession): void {
     const id = s.info.id;
@@ -221,12 +225,8 @@ export class PiChildren {
     this.external.set(id, setTimeout(() => this.settleExternal(s), QUIET_MS));
     if (!wasActive && !this.cardRunning(id)) this.setStatus(s, true);
     if (s.messages !== undefined) this.refresh(s);
-    if (turnEnded(s.messages)) {
-      this.settleExternal(s);
-    } else if (waitsOnTool(s.messages)) {
-      clearTimeout(this.external.get(id));
-      this.external.set(id, setTimeout(() => this.settleExternal(s), QUIET_TOOL_MS));
-    }
+    const path = pathOf(s);
+    if (s.messages !== undefined ? turnEnded(s.messages) : path !== undefined && fileTurnEnded(path)) this.settleExternal(s);
   }
 
   private settleExternal(s: PiChildSession): void {
@@ -288,9 +288,3 @@ function turnEnded(messages: OCMessageWithParts[] | undefined): boolean {
   return !last.parts.some((part) => part.type === "tool" && (part.state.status === "running" || part.state.status === "pending"));
 }
 
-/** The last message is a step whose tool calls have no result yet. */
-function waitsOnTool(messages: OCMessageWithParts[] | undefined): boolean {
-  const last = messages?.at(-1);
-  return last?.info.role === "assistant"
-    && last.parts.some((part) => part.type === "tool" && (part.state.status === "running" || part.state.status === "pending"));
-}

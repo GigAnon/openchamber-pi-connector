@@ -41,14 +41,17 @@ It targets **upstream Pi** (`@earendil-works/pi-coding-agent` 1.5 and 1.6) rathe
 | Subagent calls as task cards | `Agent` (@tintinweb/pi-subagents, pi-subagents-hub) and `subagent` (@gotgenes/pi-subagents) take description / prompt / subagent_type like opencode's `task` |
 | Fall back when `navigate_tree` is unknown | It is OmO's; upstream Pi answers "Unknown command". Reviving a session at its leaf works; revert and branch switching report that they are unavailable |
 | A tool-use assistant message completes after its tools ran (`turn_end` / `agent_end`), not at `message_end` | OpenChamber marks a running tool in a completed message as "Error: Interrupted": a subagent's task card was red for its whole run |
+| Subagent sessions nested under their parent (`parentID`), linked from the task card (`metadata.sessionID`), announced as they appear, followed live; `?parentID=` on session lists, `GET /session/:id/children` | tintinweb and the hub save a subagent as a pi session file beside its parent's (header `parentSession`, a `<agent>#<8 hex>` name): OpenChamber listed them flat. The link comes from `childSessionId` / `childSessionFile` in the Agent tool's details (openjail's patches to both extensions add them), else the `agentId` prefix. A `/fork` (also `parentSession`) stays a root |
+| A user message whose content is a plain string | The hub writes its subagents' prompt that way: the session scan threw and skipped the file, and the history dropped the message (an empty view) |
 
 Checked with OpenChamber 2.7.0 and Pi 1.6.1 (in openjail: its `tests/pi/openchamber_check.py` drives the UI against a
 scripted model), and `npm test`. Not checked on this branch: OpenChamber 1.24, OmO, the `bin/opencode-pi` wrapper
 flow (openjail starts the server itself, see below).
 
-Known gaps (with OpenChamber 2.7): subagent sessions are listed flat, not under their parent; a new subagent
-session appears in the sidebar only after a reload; a subagent's tool result loaded from history (rather than
-received live) can show "Couldn't load the result"; streamed text and thinking show up at the end of a step.
+Known gaps (with OpenChamber 2.7): a subagent's tool result loaded from history (rather than received live) can
+show "Couldn't load the result"; streamed text and thinking show up at the end of a step; a pi-subagents-hub
+subagent's session shows each step once it has finished (the hub writes the file a turn at a time); the task card
+expands to its prompt and result but does not open the child (open it from the sidebar, under its parent).
 
 ### As an external server (how openjail runs it)
 

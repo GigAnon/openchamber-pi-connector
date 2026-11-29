@@ -205,13 +205,14 @@ export class PiChildren {
     }
     for (const message of messages) {
       if (before.get(message.info.id) === JSON.stringify(message)) continue;
-      this.host.emit(child.info.directory, { type: "message.updated", properties: { info: message.info } });
-      for (const part of message.parts) {
-        // OpenChamber 2.7 shows a user turn from a prompt event, never from the message itself: a synthetic text
-        // part is published as one (session.prompted), as for a shell command's turn
-        const published = message.info.role === "user" && part.type === "text" ? { ...part, synthetic: true } : part;
-        this.host.emit(child.info.directory, { type: "message.part.updated", properties: { part: published } });
+      if (message.info.role === "user") {
+        // OpenChamber 2.7 shows a user turn only from an inbox item (its own prompts come with one); a subagent's
+        // prompt reaches no prompt request, so it is published as one, under the id its history fetch will use
+        const text = message.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
+        this.host.emit(child.info.directory, { type: "session.inbox", properties: { sessionID: child.info.id, messageID: message.info.id, text } });
       }
+      this.host.emit(child.info.directory, { type: "message.updated", properties: { info: message.info } });
+      for (const part of message.parts) this.host.emit(child.info.directory, { type: "message.part.updated", properties: { part } });
     }
   }
 

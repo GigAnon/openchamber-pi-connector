@@ -143,6 +143,8 @@ export type OCEvent =
   | { type: "session.deleted"; properties: { info: OCSession } }
   | { type: "session.status"; properties: { sessionID: string; status: OCSessionStatus } }
   | { type: "session.idle"; properties: { sessionID: string } }
+  /** A user message that reached a session without a prompt request (a pi subagent's): v2 clients get it as an inbox item. */
+  | { type: "session.inbox"; properties: { sessionID: string; messageID: string; text: string } }
   | { type: "session.error"; properties: { sessionID?: string; error?: { name: string; data: { message: string } } } }
   | { type: "message.updated"; properties: { info: OCMessage } }
   | { type: "message.removed"; properties: { sessionID: string; messageID: string } }

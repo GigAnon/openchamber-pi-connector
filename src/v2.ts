@@ -361,6 +361,9 @@ export class V2EventTranslator {
       }
       case "session.diff":
         return [this.frame(directory, "session.diff", ev.properties)];
+      case "session.inbox":
+        // OpenChamber 2.7 shows a user turn only from these (it has no case for session.prompted)
+        return this.inbox(directory, ev.properties.sessionID, ev.properties.messageID, ev.properties.text, "queue");
       case "session.deleted": {
         const info = ev.properties.info;
         this.sessions.delete(info.id);

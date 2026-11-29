@@ -922,8 +922,13 @@ export class AdapterServer {
           return;
         }
         case "PATCH ": {
-          const body = (await this.body(req)) as { title?: string; time?: { archived?: number } };
-          this.sessions.update(sessionId, { title: body.title, archived: body.time?.archived });
+          // opencode 2.2 (OpenChamber 2.7) sends a top-level `archived`: a timestamp archives, null unarchives
+          const body = (await this.body(req)) as { title?: string; archived?: number | boolean | null; time?: { archived?: number } };
+          const archived = typeof body.archived === "number" ? body.archived
+            : body.archived === true ? Date.now()
+            : body.archived === null || body.archived === false ? 0
+            : body.time?.archived;
+          this.sessions.update(sessionId, { title: body.title, archived });
           res.writeHead(204).end();
           return;
         }

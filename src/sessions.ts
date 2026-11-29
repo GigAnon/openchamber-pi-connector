@@ -667,6 +667,8 @@ export class SessionManager {
 
   private async setModelLive(s: ManagedSession, ref: ModelSelection): Promise<OCModelRef> {
     const sessionId = s.info.id;
+    // the UI may sync its model picker to a running subagent's session: nothing to set, and no reviving it
+    if (s.pi === undefined && this.piChildren.isRunning(sessionId)) return { providerID: ref.providerID, modelID: ref.modelID };
     if (s.pi === undefined) await this.revive(s);
     const pi = s.pi;
     if (pi === undefined) throw new Error(`session cannot be resumed: ${sessionId}`);
@@ -874,6 +876,9 @@ export class SessionManager {
 
   /** Spawn pi against the session's JSONL file and adopt it as live. */
   private async revive(s: ManagedSession): Promise<void> {
+    // A running pi subagent's file is written by its extension, in its parent's process: a second pi on it would
+    // interleave writes, and the session would stop being followed from its file.
+    if (this.piChildren.isRunning(s.info.id)) throw new Error("this subagent is still running; it can be resumed once it has finished");
     return this.lifecycle.run(() => this.reviveLive(s));
   }
 

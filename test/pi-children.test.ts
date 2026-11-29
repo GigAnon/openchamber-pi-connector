@@ -110,6 +110,12 @@ test("a running Agent card links its child session, which is busy until the call
   void manager.abort(child);
   assert.deepEqual(commands, [{ type: "abort" }]);
   live.pi = undefined;
+  // And: setting its model does not revive it (that would put a second pi on the file).
+  return manager.setModel(child, { providerID: "fake", modelID: "fake" }).then((model) => {
+    assert.equal(manager.get(child)?.pi, undefined);
+    assert.equal(model.modelID, "fake");
+  }).then(() => continueRunning());
+  function continueRunning() {
   // And: it cannot be prompted while its extension writes it.
   return assert.rejects(manager.prompt(child, "hi"), /still running/).then(() => {
     // When: the call ends.
@@ -119,6 +125,7 @@ test("a running Agent card links its child session, which is busy until the call
     assert.equal(part.state.status === "completed" && part.state.metadata?.sessionID, child);
     assert.ok(events.some((e) => e.type === "session.idle" && e.properties.sessionID === child));
   });
+  }
 });
 
 test("a card read from history finds its child by the agent id when the details carry no session", (t) => {

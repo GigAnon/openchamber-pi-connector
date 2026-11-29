@@ -42,6 +42,7 @@ It targets **upstream Pi** (`@earendil-works/pi-coding-agent` 1.5 and 1.6) rathe
 | Fall back when `navigate_tree` is unknown | It is OmO's; upstream Pi answers "Unknown command". Reviving a session at its leaf works; revert and branch switching report that they are unavailable |
 | A tool-use assistant message completes after its tools ran (`turn_end` / `agent_end`), not at `message_end` | OpenChamber marks a running tool in a completed message as "Error: Interrupted": a subagent's task card was red for its whole run |
 | Subagent sessions nested under their parent (`parentID`), linked from the task card (`metadata.sessionID`), announced as they appear, followed live; `?parentID=` on session lists, `GET /session/:id/children` | tintinweb and the hub save a subagent as a pi session file beside its parent's (header `parentSession`, a `<agent>#<8 hex>` name): OpenChamber listed them flat. The link comes from `childSessionId` / `childSessionFile` in the Agent tool's details (openjail's patches to both extensions add them), else the `agentId` prefix. A `/fork` (also `parentSession`) stays a root |
+| While a subagent runs: its prompt published as a prompt event, a step whose tools have no result not completed, its file re-read whole; the v2 `session.created` carries `parentID` | Without these, OpenChamber 2.7 showed it at the top level until a reload, its running tool as "Interrupted" (red), its steps stuck as running, its view without the prompt |
 | A user message whose content is a plain string | The hub writes its subagents' prompt that way: the session scan threw and skipped the file, and the history dropped the message (an empty view) |
 
 Checked with OpenChamber 2.7.0 and Pi 1.6.1 (in openjail: its `tests/pi/openchamber_check.py` drives the UI against a
@@ -50,8 +51,10 @@ flow (openjail starts the server itself, see below).
 
 Known gaps (with OpenChamber 2.7): a subagent's tool result loaded from history (rather than received live) can
 show "Couldn't load the result"; streamed text and thinking show up at the end of a step; a pi-subagents-hub
-subagent's session shows each step once it has finished (the hub writes the file a turn at a time); the task card
-expands to its prompt and result but does not open the child (open it from the sidebar, under its parent).
+subagent's session shows each step once it has finished (the hub writes the file a turn at a time); a running
+subagent opened in OpenChamber's side pane (from its Subagents panel or the Agent Task item) stays empty, though
+its v2 events are complete; open it as a page (the sidebar, under its parent) instead. Stop on a running subagent
+aborts its parent's run (pi's RPC cannot stop one tool call).
 
 ### As an external server (how openjail runs it)
 

@@ -283,6 +283,7 @@ export class SessionManager {
     this.subagents.restoreAll();
     if (directory !== undefined) {
       this.ensureScanned(directory);
+      this.piChildren.watchProject(directory);
       return [...this.sessions.values()].map((s) => s.info).filter((s) => s.directory === directory);
     }
     // Unfiltered: keep the old semantics — live sessions only.

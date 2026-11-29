@@ -33,6 +33,8 @@ export interface PiChildSession {
 }
 
 const DEBOUNCE_MS = 150;
+/** A session file another process writes is busy until it ends a turn, or this long after its last write. */
+const QUIET_MS = 30_000;
 
 function pathOf(s: PiChildSession): string | undefined {
   return s.piPath ?? s.restored?.piPath;
@@ -43,6 +45,11 @@ export class PiChildren {
   private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
   /** Child session id -> the task cards (one per running call) that keep it busy. */
   private readonly running = new Map<string, Set<string>>();
+  /**
+   * Sessions whose file another process is writing (the pi TUI running the main agent, a subagent of it): no task
+   * card of a connector-run session reports them, so they are followed from their file alone.
+   */
+  private readonly external = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly host: PiChildHost) {}
 
@@ -58,9 +65,17 @@ export class PiChildren {
     return sc.subagent !== undefined ? this.ocIdForPath(sc.subagent.parentPiPath) : undefined;
   }
 
-  /** True while a parent's card for this child is running: prompting it would race the subagent's own writes. */
+  /**
+   * True while a parent's card for this session runs, or another process is writing its file: prompting it (or
+   * reviving it any other way) would put a second pi on that file.
+   */
   isRunning(sessionId: string): boolean {
-    return (this.running.get(sessionId)?.size ?? 0) > 0;
+    return (this.running.get(sessionId)?.size ?? 0) > 0 || this.external.has(sessionId);
+  }
+
+  /** Follow the session files of a project OpenChamber lists, whoever writes them. */
+  watchProject(directory: string): void {
+    this.watchDirectory(piSessionDir(directory));
   }
 
   /** A subagent tool call started in `parent`: watch its session directory for the child's file. */
@@ -89,7 +104,7 @@ export class PiChildren {
     const path = pathOf(child);
     if (busy && path !== undefined) this.watchDirectory(dirname(path));
     if (busy !== wasBusy || ended) this.refresh(child);
-    if (busy !== wasBusy) this.setStatus(child, busy);
+    if (busy !== wasBusy && !this.external.has(child.info.id)) this.setStatus(child, busy);
   }
 
   /** Link task cards read back from a parent's history (no live state). */
@@ -104,6 +119,8 @@ export class PiChildren {
   }
 
   dispose(): void {
+    for (const timer of this.external.values()) clearTimeout(timer);
+    this.external.clear();
     for (const watcher of this.watchers.values()) watcher.close();
     this.watchers.clear();
     for (const timer of this.pending.values()) clearTimeout(timer);
@@ -179,13 +196,42 @@ export class PiChildren {
   private fileChanged(path: string): void {
     const known = [...this.host.sessions.values()].find((s) => pathOf(s) === path);
     if (known !== undefined) {
-      if (known.pi === undefined && known.messages !== undefined) this.refresh(known);
+      if (known.pi !== undefined) return; // this connector's own pi wrote it
+      this.writtenElsewhere(known);
       return;
     }
     const sc = scanSessionFile(path);
     if (sc?.subagent === undefined || this.host.sessions.has(ocIdFor(sc.piSessionId))) return;
     if (this.parentOf(sc) === undefined) return;
     this.adoptNew(sc);
+  }
+
+  /**
+   * Another process wrote this session's file: it is busy until its last message ends a turn, or the file stays
+   * quiet for QUIET_MS; its view, when loaded, follows the file.
+   */
+  private writtenElsewhere(s: PiChildSession): void {
+    const id = s.info.id;
+    const wasActive = this.external.has(id);
+    clearTimeout(this.external.get(id));
+    this.external.set(id, setTimeout(() => this.settleExternal(s), QUIET_MS));
+    if (!wasActive && !this.cardRunning(id)) this.setStatus(s, true);
+    if (s.messages !== undefined) this.refresh(s);
+    if (turnEnded(s.messages)) this.settleExternal(s);
+  }
+
+  private settleExternal(s: PiChildSession): void {
+    const id = s.info.id;
+    if (!this.external.has(id)) return;
+    clearTimeout(this.external.get(id));
+    this.external.delete(id);
+    if (this.cardRunning(id)) return;
+    if (s.messages !== undefined) this.refresh(s); // completes the last step again
+    this.setStatus(s, false);
+  }
+
+  private cardRunning(sessionId: string): boolean {
+    return (this.running.get(sessionId)?.size ?? 0) > 0;
   }
 
   /** Re-read a dormant child's file and publish what changed. */
@@ -222,4 +268,13 @@ export class PiChildren {
     this.host.emit(dir, { type: "session.status", properties: { sessionID: child.info.id, status: child.status } });
     if (!busy) this.host.emit(dir, { type: "session.idle", properties: { sessionID: child.info.id } });
   }
+}
+
+/** The last message is an answer that ended its turn (no tool call pending after it). */
+function turnEnded(messages: OCMessageWithParts[] | undefined): boolean {
+  const last = messages?.at(-1);
+  if (last === undefined || last.info.role !== "assistant") return false;
+  const finish = (last.info as { finish?: string }).finish;
+  if (finish === undefined || finish === "toolUse") return false;
+  return !last.parts.some((part) => part.type === "tool" && (part.state.status === "running" || part.state.status === "pending"));
 }

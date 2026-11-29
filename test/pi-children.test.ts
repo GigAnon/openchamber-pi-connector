@@ -208,3 +208,32 @@ test("a followed subagent's prompt is published as an inbox item (OpenChamber 2.
   const frames = new V2EventTranslator().translate(CWD, inbox as never);
   assert.deepEqual(frames.map((f) => f.type), ["session.inbox.enqueued", "session.inbox.delivered"]);
 });
+
+test("a session another process writes (the pi TUI) is followed live, busy until its turn ends, and not prompted meanwhile", async (t) => {
+  const { manager, events, parentPath } = setup(t);
+  manager.list(CWD); // OpenChamber lists the project: its session files are watched from now on
+  const id = ocIdFor(PARENT);
+  manager.messages(id); // the view is open
+  const waitFor = async (what: string, ok: () => boolean) => {
+    const deadline = Date.now() + 3000;
+    while (!ok() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(ok(), what);
+  };
+  // When: the TUI's pi writes a step whose tool is running.
+  appendFileSync(parentPath, JSON.stringify({ type: "message", id: "a1", parentId: "u1", timestamp: "2026-11-29T08:00:02.000Z",
+    message: { role: "assistant", content: [{ type: "toolCall", id: "call_7", name: "bash", arguments: { command: "make" } }],
+      provider: "fake", model: "fake", stopReason: "toolUse", timestamp: 2 } }) + "\n");
+  // Then: the session is busy, its view gets the step, and a prompt from OpenChamber is refused.
+  await waitFor("no busy status", () => events.some((e) => e.type === "session.status" && e.properties.sessionID === id && (e.properties.status as { type: string }).type === "busy"));
+  await waitFor("the step was not published", () => events.some((e) => e.type === "message.part.updated" && JSON.stringify(e.properties.part).includes("make")));
+  await assert.rejects(manager.prompt(id, "hi"), /still running/);
+  // When: the tool's result and a final answer are written.
+  appendFileSync(parentPath,
+    JSON.stringify({ type: "message", id: "r1", parentId: "a1", timestamp: "2026-11-29T08:00:03.000Z",
+      message: { role: "toolResult", toolCallId: "call_7", toolName: "bash", content: [{ type: "text", text: "ok" }], isError: false, timestamp: 3 } }) + "\n"
+    + JSON.stringify({ type: "message", id: "a2", parentId: "r1", timestamp: "2026-11-29T08:00:04.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "BUILT" }], provider: "fake", model: "fake", stopReason: "stop", timestamp: 4 } }) + "\n");
+  // Then: it is idle again, with the answer in its view.
+  await waitFor("not idle after the turn ended", () => events.some((e) => e.type === "session.idle" && e.properties.sessionID === id));
+  assert.ok(manager.messages(id).some((m) => m.parts.some((p) => p.type === "text" && p.text === "BUILT")));
+});

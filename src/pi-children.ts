@@ -193,6 +193,16 @@ export class PiChildren {
     if (child.pi !== undefined || basename(pathOf(child) ?? "") === "") return;
     const before = new Map((child.messages ?? []).map((message) => [message.info.id, JSON.stringify(message)]));
     const messages = this.host.refreshMessages(child);
+    // A file read marks every assistant message completed, and OpenChamber shows a running tool of a completed
+    // message as "Interrupted" (and keeps it so). While the subagent runs, its last step's tools have no result yet.
+    if (this.isRunning(child.info.id)) {
+      for (const message of messages) {
+        if (message.info.role !== "assistant") continue;
+        if (message.parts.some((part) => part.type === "tool" && (part.state.status === "running" || part.state.status === "pending"))) {
+          delete (message.info.time as { completed?: number }).completed;
+        }
+      }
+    }
     for (const message of messages) {
       if (before.get(message.info.id) === JSON.stringify(message)) continue;
       this.host.emit(child.info.directory, { type: "message.updated", properties: { info: message.info } });

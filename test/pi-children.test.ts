@@ -142,6 +142,16 @@ test("a running child's view follows its file", async (t) => {
     JSON.stringify(e.properties.part).includes("LOOKING-NOW") && (e.properties.part as { sessionID: string }).sessionID === ocIdFor(CHILD));
   while (!seen() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
   assert.ok(seen(), "the child's new message was not published");
+  // a step whose tool has no result yet is not completed (OpenChamber would show its tool as interrupted)
+  const toolStep = JSON.stringify({ type: "message", id: "c3", parentId: "c2", timestamp: "2026-11-29T08:00:03.000Z",
+    message: { role: "assistant", content: [{ type: "toolCall", id: "call_9", name: "bash", arguments: { command: "sleep 20" } }],
+      provider: "fake", model: "fake", stopReason: "toolUse", timestamp: 3 } }) + "\n";
+  appendFileSync(childPath, toolStep);
+  const until = Date.now() + 3000;
+  while (!events.slice(before).some((e) => JSON.stringify(e).includes("sleep 20")) && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+  const running = manager.messages(ocIdFor(CHILD)).find((m) => m.parts.some((p) => p.type === "tool" && p.tool === "bash"));
+  assert.ok(running, "the tool step was not read");
+  assert.equal((running.info.time as { completed?: number }).completed, undefined);
 });
 
 test("a new subagent file is announced as soon as it appears, nested under its parent", async (t) => {
@@ -155,4 +165,12 @@ test("a new subagent file is announced as soon as it appears, nested under its p
   const created = () => events.find((e) => e.type === "session.created" && (e.properties.info as { id: string }).id === ocIdFor(NEW));
   while (!created() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
   assert.equal((created()?.properties.info as { parentID?: string } | undefined)?.parentID, ocIdFor(PARENT));
+});
+
+test("the v2 session.created event carries the parent (OpenChamber 2.7 nests the live session by it)", async () => {
+  const { V2EventTranslator } = await import("../src/v2.js");
+  const frames = new V2EventTranslator().translate(CWD, { type: "session.created", properties: { info: {
+    id: "ses_child", parentID: "ses_parent", projectID: CWD, directory: CWD, title: "t", version: "test", time: { created: 1, updated: 1 },
+  } } });
+  assert.equal((frames[0] as unknown as { data: { parentID?: string } }).data.parentID, "ses_parent");
 });

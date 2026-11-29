@@ -346,6 +346,8 @@ export class V2EventTranslator {
         return [
           this.frame(directory, "session.created", {
             sessionID: info.id,
+            // OpenChamber nests a session announced with a parent (a subagent's) under it
+            ...(info.parentID !== undefined ? { parentID: info.parentID } : {}),
             projectID: info.projectID,
             location: { directory: info.directory },
             subpath: subpathOf(info.directory),

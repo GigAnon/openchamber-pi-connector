@@ -564,6 +564,15 @@ export class SessionManager {
     const s = this.get(sessionId);
     if (!s) return false;
     s.cancelShell?.();
+    if (s.pi === undefined && this.piChildren.isRunning(sessionId)) {
+      // A pi subagent runs inside its parent's pi process, which RPC cannot stop one tool call of: OpenChamber's
+      // Stop on the subagent aborts the run of the nearest ancestor that has a process (the subagent with it).
+      let owner: ManagedSession | undefined = s;
+      for (let depth = 0; owner !== undefined && owner.pi === undefined && depth < 16; depth++) {
+        owner = owner.info.parentID !== undefined ? this.sessions.get(owner.info.parentID) : undefined;
+      }
+      if (owner?.pi !== undefined) return this.abort(owner.info.id);
+    }
     if (s.pi === undefined) {
       this.subagents.stopParent(sessionId);
       return true; // dormant sessions are idle by definition

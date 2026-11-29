@@ -104,6 +104,12 @@ test("a running Agent card links its child session, which is busy until the call
   assert.equal((created?.properties.info as { parentID?: string }).parentID, live.info.id);
   assert.equal(manager.get(child)?.info.title, "look (@looker subagent)");
   assert.ok(events.some((e) => e.type === "session.status" && e.properties.sessionID === child && (e.properties.status as { type: string }).type === "busy"));
+  // And: Stop on it aborts the run of the parent that hosts it.
+  const commands: unknown[] = [];
+  live.pi = { command: async (c: unknown) => { commands.push(c); return {}; } } as never;
+  void manager.abort(child);
+  assert.deepEqual(commands, [{ type: "abort" }]);
+  live.pi = undefined;
   // And: it cannot be prompted while its extension writes it.
   return assert.rejects(manager.prompt(child, "hi"), /still running/).then(() => {
     // When: the call ends.

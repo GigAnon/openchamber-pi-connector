@@ -186,6 +186,11 @@ export interface V2Message {
   agent?: string;
   model?: { id: string; providerID: string; variant?: string };
   content?: Array<Record<string, unknown>>;
+  // Assistant only: the UI reads them from the message itself (context fill,
+  // cache hit, cost) when the session is loaded from history, not streamed.
+  finish?: string;
+  cost?: number;
+  tokens?: V2Tokens;
 }
 
 /** v2 user message (list + prompt response): the UI reads `.text`. */
@@ -230,6 +235,9 @@ export function toV2AssistantMessage(info: OCMessageWithParts): V2Message {
   if (i.time.completed !== undefined) msg.time.completed = i.time.completed;
   msg.agent = i.mode;
   msg.model = model;
+  msg.cost = i.cost;
+  msg.tokens = i.tokens;
+  if (i.finish !== undefined) msg.finish = i.finish;
   return msg;
 }
 

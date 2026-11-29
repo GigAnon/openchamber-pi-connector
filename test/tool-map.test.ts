@@ -218,6 +218,28 @@ test("a shell-only persisted session restores a synthetic user and linked assist
   assert.equal(v2.content?.[0]?.name, "bash");
 });
 
+test("history assistant messages carry tokens, cost and finish into v2 (OpenChamber's context readout)", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ocpi-tool-map-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const piPath = join(dir, "session.jsonl");
+  writeFileSync(piPath, [
+    { type: "message", id: "u1", parentId: null, timestamp: 1000, message: { role: "user", content: [{ type: "text", text: "hi" }] } },
+    { type: "message", id: "a1", parentId: "u1", timestamp: 1001, message: {
+      role: "assistant", provider: "llm", model: "m", stopReason: "stop", content: [{ type: "text", text: "hello" }],
+      usage: { input: 31, output: 50, cacheRead: 39399, cacheWrite: 0, reasoning: 0, totalTokens: 39480, cost: { total: 0.5 } } } },
+  ].map((e) => JSON.stringify(e)).join("\n"));
+  const manager = new SessionManager(() => {}, new SessionStore(join(dir, "state")));
+  t.after(() => manager.disposeAll());
+  const restored = session(piPath);
+  restored.messages = undefined;
+  const history = manager["ensureMessages"](restored);
+  const v2 = toV2Message(history[1]!);
+  assert.equal(v2.type, "assistant");
+  assert.deepEqual(v2.tokens, { input: 31, output: 50, reasoning: 0, cache: { read: 39399, write: 0 } });
+  assert.equal(v2.cost, 0.5);
+  assert.equal(v2.finish, "stop");
+});
+
 for (const executionEvents of [true, false]) {
 test(`real RPC ${executionEvents ? "execution" : "turn_end-only"} events and JSONL history produce identical tool parts`, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "ocpi-tool-map-"));

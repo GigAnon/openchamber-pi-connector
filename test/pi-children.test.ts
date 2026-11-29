@@ -158,6 +158,13 @@ test("a running child's view follows its file", async (t) => {
   const running = manager.messages(ocIdFor(CHILD)).find((m) => m.parts.some((p) => p.type === "tool" && p.tool === "bash"));
   assert.ok(running, "the tool step was not read");
   assert.equal((running.info.time as { completed?: number }).completed, undefined);
+  // and once the tool's result is in the file, the step shows it (completed)
+  appendFileSync(childPath, JSON.stringify({ type: "message", id: "c4", parentId: "c3", timestamp: "2026-11-29T08:00:04.000Z",
+    message: { role: "toolResult", toolCallId: "call_9", toolName: "bash", content: [{ type: "text", text: "SLEPT" }], isError: false, timestamp: 4 } }) + "\n");
+  const done = () => manager.messages(ocIdFor(CHILD)).flatMap((m) => m.parts).find((p) => p.type === "tool" && p.tool === "bash");
+  const end = Date.now() + 3000;
+  while (done()?.state.status !== "completed" && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(done()?.state.status, "completed");
 });
 
 test("a new subagent file is announced as soon as it appears, nested under its parent", async (t) => {

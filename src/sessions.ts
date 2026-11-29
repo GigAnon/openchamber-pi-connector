@@ -141,7 +141,13 @@ export class SessionManager {
     this.piChildren = new PiChildren({
       sessions: this.sessions,
       adopt: (sc) => this.adopt(sc),
-      refreshMessages: (child) => this.refreshMessageCache(child as ManagedSession),
+      // a dormant child's file is the whole truth: re-read it (refreshMessageCache keeps the cached messages, for a
+      // live session whose in-memory state is newer than its file)
+      refreshMessages: (child) => {
+        const managed = child as ManagedSession;
+        managed.messages = undefined;
+        return this.ensureMessages(managed);
+      },
       emit: (directory, event) => this.emit(directory, event),
     });
   }

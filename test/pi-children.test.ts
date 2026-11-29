@@ -76,6 +76,10 @@ test("a session whose first user message is a plain string is listed, titled by 
   const { manager } = setup(t);
   // pi-subagents-hub writes its subagent's prompt as a string; the scan used to throw on it and skip the file
   assert.equal(manager.list(CWD).find((s) => s.id === ocIdFor(PARENT))?.title, "do the thing");
+  // and its history keeps that user message (OpenChamber groups the replies under it: without it, an empty view)
+  const first = manager.messages(ocIdFor(CHILD))[0];
+  assert.equal(first?.info.role, "user");
+  assert.equal(first?.parts[0]?.type === "text" && first.parts[0].text, "go");
 });
 
 test("a subagent's session is listed under its parent; a fork of the same session is not", (t) => {

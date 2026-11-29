@@ -1579,7 +1579,9 @@ function entryTime(e: PiFileEntry): number {
   return 0;
 }
 
-function textOf(content: Array<Record<string, unknown>> | undefined): string {
+function textOf(content: string | Array<Record<string, unknown>> | undefined): string {
+  // pi's message content is a string or a block list (pi-subagents-hub writes its subagents' prompt as a string)
+  if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
     .map((b) => (b?.type === "text" && typeof b.text === "string" ? b.text : ""))
